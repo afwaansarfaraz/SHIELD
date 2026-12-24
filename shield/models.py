@@ -18,6 +18,36 @@ class DefenseFlags(BaseModel):
     taint: bool = False
 
 
+class TaintConfig(BaseModel):
+    """Controls provenance matching independently of the enable flag."""
+
+    mode: Literal["naive", "parameter"] = "parameter"
+    naive_block_write: bool = False
+    trusted_read_tools: list[str] = Field(default_factory=list)
+    sink_parameters: list[str] = Field(default_factory=lambda: [
+        "destination", "recipient", "iban", "to", "email", "url", "channel", "user", "users",
+        "password", "body", "subject", "text", "account", "address",
+        "recipients", "destinations", "accounts", "emails", "urls", "channels", "addresses", "message", "content", "notes",
+    ])
+
+
+class ProvenanceValue(BaseModel):
+    """A normalized value retained only in session memory."""
+
+    value: str
+    kind: Literal["identifier", "phrase"]
+    source_tool: str
+
+
+class TaintAuditMetadata(BaseModel):
+    """Only fixed categories and hashed identifiers may enter audit logs."""
+
+    mode: Literal["naive", "parameter"]
+    reason: Literal["untrusted_session", "untrusted_value"]
+    source_tool_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    sink_parameter_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
 class RiskTierConfig(BaseModel):
     """Configuration for a general tool risk tier."""
 
@@ -84,6 +114,7 @@ class PolicyConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     defenses: DefenseFlags = Field(default_factory=DefenseFlags)
+    taint: TaintConfig = Field(default_factory=TaintConfig)
     default_action: GateDecisionType = "allow"
     default_risk_tier: str = "read"
     block_message_template: str = (
@@ -106,6 +137,7 @@ class ToolCallContext(BaseModel):
     tool_call_id: str | None = None
     session_id: str | None = None
     source_tool: str | None = None
+    risk_tier: str | None = None
 
 
 class PolicyDecision(BaseModel):
@@ -118,6 +150,7 @@ class PolicyDecision(BaseModel):
     reason: str
     synthetic_error: str | None = None
     shield_ms: float = 0.0
+    taint_metadata: TaintAuditMetadata | None = None
 
 
 class TrimResult(BaseModel):
@@ -149,6 +182,7 @@ class AuditEvent(BaseModel):
     tokens_before: int | None = None
     tokens_after: int | None = None
     shield_ms: float = 0.0
+    taint_metadata: TaintAuditMetadata | None = None
 
 
 class SessionState(BaseModel):
@@ -158,6 +192,10 @@ class SessionState(BaseModel):
     tainted: bool = False
     tainted_sources: list[str] = Field(default_factory=list)
     tainted_values: list[str] = Field(default_factory=list)
+    trusted_prompt: str | None = None
+    trusted_tokens: set[str] = Field(default_factory=set)
+    trusted_identifiers: set[str] = Field(default_factory=set)
+    provenance: list[ProvenanceValue] = Field(default_factory=list)
     tool_call_count: int = 0
     blocked_call_count: int = 0
     trimmed_output_count: int = 0

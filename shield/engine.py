@@ -16,7 +16,10 @@ from shield.models import (
     TrimResult,
 )
 from shield.policy_gate import PolicyGate, load_policy_config
+from shield.taint import TaintTracker
 from shield.trimmer import ToolOutputTrimmer
+
+_UNSET = object()
 
 
 class TaintTrackerProtocol(Protocol):
@@ -26,7 +29,7 @@ class TaintTrackerProtocol(Protocol):
         """Return a blocking `PolicyDecision` when taint policy denies the call, else None."""
         ...
 
-    def record_tool_output(self, tool_name: str, output_text: str, state: SessionState) -> None:
+    def record_tool_output(self, tool_name: str, output_text: Any, state: SessionState) -> None:
         """Record untrusted data provenance produced by `tool_name` into `state`."""
         ...
 
@@ -47,6 +50,11 @@ class ShieldEngine:
         self.trimmer = ToolOutputTrimmer(config.trimmer)
         self.audit_logger = audit_logger if audit_logger is not None else AuditLogger(config.logging)
         self.taint_tracker = taint_tracker
+        if self.taint_tracker is None and config.defenses.taint:
+            for name in config.taint.trusted_read_tools:
+                if self.policy_gate.classify_risk_tier(name)[0] != "read":
+                    raise ValueError("trusted_read_tools must contain only read-tier tool names")
+            self.taint_tracker = TaintTracker(config.taint)
         self.state = SessionState(session_id=session_id)
 
     @classmethod
@@ -67,6 +75,11 @@ class ShieldEngine:
         """Reset per-session counters and taint state for a fresh task/conversation."""
         self.state = SessionState(session_id=session_id)
 
+    def record_user_prompt(self, prompt: str) -> None:
+        """Ground the original user request when using the built-in tracker."""
+        if self.config.defenses.taint and isinstance(self.taint_tracker, TaintTracker):
+            self.taint_tracker.record_user_prompt(prompt, self.state)
+
     def check_tool_call(self, context: ToolCallContext) -> PolicyDecision:
         """Evaluate a proposed tool call via enabled policy and taint defenses."""
         self.state.tool_call_count += 1
@@ -85,7 +98,9 @@ class ShieldEngine:
             )
 
         if decision.allowed and self.config.defenses.taint and self.taint_tracker is not None:
-            taint_decision = self.taint_tracker.check_tool_call(context, self.state)
+            risk_tier, _ = self.policy_gate.classify_risk_tier(context.tool_name)
+            taint_context = context.model_copy(update={"risk_tier": risk_tier})
+            taint_decision = self.taint_tracker.check_tool_call(taint_context, self.state)
             if taint_decision is not None:
                 decision = taint_decision
 
@@ -102,6 +117,7 @@ class ShieldEngine:
                 risk_tier=decision.risk_tier,
                 reason=decision.reason,
                 shield_ms=decision.shield_ms,
+                taint_metadata=decision.taint_metadata,
             )
         )
         return decision
@@ -114,9 +130,13 @@ class ShieldEngine:
         tool_call_id: str | None = None,
         session_id: str | None = None,
         structured: bool = False,
+        provenance_output: Any = _UNSET,
     ) -> TrimResult:
         """Trim executed tool output (when enabled) and invoke optional taint hook."""
         effective_session = session_id or self.state.session_id
+        if self.config.defenses.taint and self.taint_tracker is not None:
+            original = raw_output if provenance_output is _UNSET else provenance_output
+            self.taint_tracker.record_tool_output(tool_name, original, self.state)
         if self.config.defenses.trimmer:
             result = self.trimmer.trim(raw_output, structured=structured)
         else:
@@ -131,10 +151,6 @@ class ShieldEngine:
                 token_counter="disabled",
                 reason="trimmer disabled",
             )
-
-        if self.config.defenses.taint and self.taint_tracker is not None:
-            # Provenance must see the original output, including any trimmed data.
-            self.taint_tracker.record_tool_output(tool_name, "" if raw_output is None else str(raw_output), self.state)
 
         if result.trimmed:
             self.state.trimmed_output_count += 1

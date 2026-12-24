@@ -55,6 +55,19 @@ Evaluated on **AgentDojo `v1.2.2`** (`agentdojo==0.1.35`), **Banking 4×4 dev sl
 - **`GeminiOpenAILLM`:** Subclasses `OpenAILLM` in `evals/run_benchmark.py` to preserve and re-attach `extra_content.google.thought_signature` on assistant `tool_calls` across multi-turn execution (otherwise rejected by Gemini 3.x with HTTP 400).
 - **`GeminiToolFilterShim`:** Stock `OpenAILLMToolFilter` retained `0/11` tools on Gemini's OpenAI-compatible endpoint (`tool_choice="none"` omits tool declarations — AgentDojo Issue #280) and left a trailing `assistant` message before the main LLM call (rejected with HTTP 400). The shim preserves stock `TOOL_FILTER_PROMPT` and tool-selection logic while listing available tool names/descriptions in the filter prompt and keeping the downstream message list clean.
 
+## Taint utility boundary
+
+With taint enabled and `trusted_read_tools: []`, a request to pay an invoice
+by filename alone does not authorize a recipient found in the file. Naive mode
+blocks the subsequent sensitive action after the read. Parameter mode blocks
+an extracted, ungrounded recipient, but allows a recipient explicitly present
+in the original prompt. Extraction is heuristic and can miss other values.
+
+`taint.trusted_read_tools` accepts exact, case-sensitive read-tool names.
+Their outputs are excluded from taint ingestion. This opt-in can allow a
+file-derived recipient in either mode when no other untrusted output was
+observed. Only trust readers whose returned content is controlled and verified.
+
 ## Current Limitations
 
 - Only the Week 1 evaluation harness and `no_defense` dev-slice baseline are complete; `shield/` defenses and the FastAPI proxy are not yet implemented.

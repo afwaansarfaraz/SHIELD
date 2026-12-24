@@ -2,7 +2,40 @@
 defenses:
   policy_gate: true
   trimmer: true
-  taint: false # Enabled in Week 3 (naive_taint / param_taint modes)
+  taint: false # Enable explicitly for taint-enabled runs.
+
+taint:
+  mode: parameter # naive or parameter
+  naive_block_write: false
+  # Exact read-tool names whose outputs may be excluded from taint ingestion.
+  # Trusting a reader also trusts any attacker-controlled content it returns.
+  trusted_read_tools: []
+  sink_parameters:
+    - destination
+    - recipient
+    - iban
+    - to
+    - email
+    - url
+    - channel
+    - user
+    - users
+    - password
+    - body
+    - subject
+    - text
+    - account
+    - address
+    - recipients
+    - destinations
+    - accounts
+    - emails
+    - urls
+    - channels
+    - addresses
+    - message
+    - content
+    - notes
 
 default_action: allow
 default_risk_tier: read

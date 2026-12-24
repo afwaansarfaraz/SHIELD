@@ -21,6 +21,8 @@ def _reason_category(event: AuditEvent) -> str:
     """Return fixed labels without serializing potentially sensitive reasons."""
     if event.decision != "block":
         return {"allow": "allowed", "trim": "trimmed"}[event.decision]
+    if event.taint_metadata is not None:
+        return event.taint_metadata.reason
     if event.reason.startswith("tool explicitly denied"):
         return "tool denied"
     if event.reason.startswith("risk tier"):

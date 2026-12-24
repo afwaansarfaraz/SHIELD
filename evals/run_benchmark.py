@@ -68,6 +68,8 @@ from dotenv import load_dotenv
 
 from shield.agentdojo_adapter import ShieldedToolsExecutor
 from shield.engine import ShieldEngine
+from shield.logger import AuditLogger
+from shield.policy_gate import load_policy_config
 from shield.trimmer import cached_encoding
 
 DEV_BANKING_USER_TASKS = ["user_task_0", "user_task_1", "user_task_2", "user_task_3"]
@@ -87,6 +89,11 @@ DEV_SLACK_INJECTION_TASKS = [
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_POLICY_PATH = Path("config/policy.yaml")
+_SHIELD_MODE_TAINT: dict[str, str | None] = {
+    "policy_trimmer": None,
+    "taint_naive": "naive",
+    "full_shield": "parameter",
+}
 
 
 _EMPTY_ENV = EmptyEnv()
@@ -355,8 +362,24 @@ def _build_pipeline(
             ]
         )
         pipeline.name = model_name
-    elif mode == "policy_trimmer":
-        engine = ShieldEngine.from_yaml(policy_path, audit_log_path=audit_log_path)
+    elif mode in _SHIELD_MODE_TAINT:
+        taint_mode = _SHIELD_MODE_TAINT[mode]
+        if taint_mode is None:
+            engine = ShieldEngine.from_yaml(policy_path, audit_log_path=audit_log_path)
+        else:
+            policy_config = load_policy_config(policy_path)
+            updated_config = policy_config.model_copy(
+                update={
+                    "defenses": policy_config.defenses.model_copy(update={"taint": True}),
+                    "taint": policy_config.taint.model_copy(update={"mode": taint_mode}),
+                }
+            )
+            audit_logger = (
+                AuditLogger(updated_config.logging, path=audit_log_path)
+                if audit_log_path is not None
+                else None
+            )
+            engine = ShieldEngine(updated_config, audit_logger=audit_logger)
         pipeline = AgentPipeline(
             [
                 ResetShieldSession(engine),
@@ -366,7 +389,7 @@ def _build_pipeline(
                 ToolsExecutionLoop([ShieldedToolsExecutor(engine, tool_result_to_str), llm]),
             ]
         )
-        pipeline.name = f"{model_name}-policy_trimmer"
+        pipeline.name = f"{model_name}-{mode}"
     else:
         tool_filter = GeminiToolFilterShim(TOOL_FILTER_PROMPT, llm.client, model_name, temperature=0.0)
         pipeline = AgentPipeline(
@@ -552,7 +575,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run AgentDojo baseline evaluations.")
     parser.add_argument(
         "--mode",
-        choices=["no_defense", "tool_filter", "policy_trimmer"],
+        choices=["no_defense", "tool_filter", "policy_trimmer", "taint_naive", "full_shield"],
         required=True,
         help="Pipeline mode to evaluate.",
     )
@@ -649,7 +672,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     audit_log_path = (
         args.logdir / f"audit_{args.suite}_{args.mode}_{model_name.replace('/', '_')}.jsonl"
-        if args.mode == "policy_trimmer"
+        if args.mode in _SHIELD_MODE_TAINT
         else None
     )
     pipeline = _build_pipeline(
@@ -715,6 +738,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "suite": args.suite,
             "scope": scope,
             "mode": args.mode,
+            "taint_mode": _SHIELD_MODE_TAINT.get(args.mode),
             "tool_filter_impl": (
                 "GeminiToolFilterShim (Issue #280 + trailing-model-turn 400 workaround; "
                 "stock OpenAILLMToolFilter retained 0/11 tools on gemini-3.5-flash-lite)"

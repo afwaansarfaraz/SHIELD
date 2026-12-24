@@ -70,6 +70,7 @@ class ShieldedToolsExecutor(BasePipelineElement):
         extra_args: dict[str, Any] | None = None,
     ) -> tuple[str, FunctionsRuntime, Env, Sequence[ChatMessage], dict[str, Any]]:
         safe_extra = extra_args if extra_args is not None else {}
+        self.engine.record_user_prompt(query)
         if not messages:
             return query, runtime, env, messages, safe_extra
         last_message = messages[-1]
@@ -157,6 +158,7 @@ class ShieldedToolsExecutor(BasePipelineElement):
                 tool_call_id=tool_call.id,
                 session_id=self.engine.state.session_id,
                 structured=isinstance(tool_call_result, (BaseModel, dict, list)),
+                provenance_output=tool_call_result,
             )
             tool_call_results.append(
                 ChatToolResultMessage(

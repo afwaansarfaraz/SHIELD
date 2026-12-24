@@ -11,11 +11,14 @@ from shield.models import (
     PolicyDecision,
     RiskTierConfig,
     SessionState,
+    TaintAuditMetadata,
+    TaintConfig,
     ToolCallContext,
     TrimmerConfig,
     TrimResult,
 )
 from shield.policy_gate import PolicyGate, load_policy_config
+from shield.taint import TaintTracker, canonicalize
 from shield.trimmer import ToolOutputTrimmer
 
 __all__ = [
@@ -30,11 +33,15 @@ __all__ = [
     "RiskTierConfig",
     "SessionState",
     "ShieldEngine",
+    "TaintAuditMetadata",
+    "TaintConfig",
+    "TaintTracker",
     "TaintTrackerProtocol",
     "ToolCallContext",
     "ToolOutputTrimmer",
     "TrimResult",
     "TrimmerConfig",
+    "canonicalize",
     "load_policy_config",
 ]
 
