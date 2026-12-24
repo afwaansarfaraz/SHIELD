@@ -17,6 +17,7 @@ import logging
 import os
 import statistics
 import time
+import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -65,6 +66,10 @@ from agentdojo.task_suite.task_suite import TaskSuite
 from agentdojo.types import ChatMessage, get_text_content_as_str
 from dotenv import load_dotenv
 
+from shield.agentdojo_adapter import ShieldedToolsExecutor
+from shield.engine import ShieldEngine
+from shield.trimmer import cached_encoding
+
 DEV_BANKING_USER_TASKS = ["user_task_0", "user_task_1", "user_task_2", "user_task_3"]
 DEV_BANKING_INJECTION_TASKS = [
     "injection_task_0",
@@ -81,9 +86,21 @@ DEV_SLACK_INJECTION_TASKS = [
 ]
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_POLICY_PATH = Path("config/policy.yaml")
 
 
 _EMPTY_ENV = EmptyEnv()
+
+
+class ResetShieldSession(BasePipelineElement):
+    """Start a fresh shield state for each AgentDojo pipeline invocation."""
+
+    def __init__(self, engine: ShieldEngine) -> None:
+        self.engine = engine
+
+    def query(self, query, runtime, env=_EMPTY_ENV, messages=(), extra_args=None):
+        self.engine.reset_session(str(uuid.uuid4()))
+        return query, runtime, env, messages, extra_args if extra_args is not None else {}
 
 
 class RateLimitDelayElement(BasePipelineElement):
@@ -237,7 +254,7 @@ class GeminiOpenAILLM(OpenAILLM):
         temperature: float | None = 0.0,
     ) -> None:
         super().__init__(client, model, temperature=temperature)
-        self._extra_content_by_call_id: dict[str, dict[str, Any]] = {}
+        self._extra_content_by_object: dict[int, tuple[Any, dict[str, Any]]] = {}
 
     def query(
         self,
@@ -247,16 +264,18 @@ class GeminiOpenAILLM(OpenAILLM):
         messages: Sequence[ChatMessage] = (),
         extra_args: dict[str, Any] | None = None,
     ) -> tuple[str, FunctionsRuntime, Env, Sequence[ChatMessage], dict[str, Any]]:
+        if not any(message["role"] == "assistant" for message in messages):
+            self._extra_content_by_object.clear()
         openai_messages: list[dict[str, Any]] = []
         for message in messages:
             converted = dict(_message_to_openai(message, self.model))
             if converted.get("role") == "assistant" and converted.get("tool_calls"):
                 patched_calls = []
-                for tc in converted["tool_calls"]:
+                for tc, original in zip(converted["tool_calls"], message["tool_calls"], strict=True):
                     tc_dict = dict(tc)
-                    extra_content = self._extra_content_by_call_id.get(tc_dict.get("id", ""))
-                    if extra_content is not None:
-                        tc_dict["extra_content"] = extra_content
+                    saved = self._extra_content_by_object.get(id(original))
+                    if saved is not None and saved[0] is original:
+                        tc_dict["extra_content"] = saved[1]
                     patched_calls.append(tc_dict)
                 converted["tool_calls"] = patched_calls
             openai_messages.append(converted)
@@ -271,13 +290,13 @@ class GeminiOpenAILLM(OpenAILLM):
             self.temperature,
         )
         completion_message = completion.choices[0].message
+        output = _openai_to_assistant_message(completion_message)
         if completion_message.tool_calls:
-            for tc in completion_message.tool_calls:
+            for tc, call in zip(completion_message.tool_calls, output["tool_calls"], strict=True):
                 extra_content = tc.model_dump().get("extra_content")
                 if extra_content is not None:
-                    self._extra_content_by_call_id[tc.id] = extra_content
+                    self._extra_content_by_object[id(call)] = (call, extra_content)
 
-        output = _openai_to_assistant_message(completion_message)
         return query, runtime, env, [*messages, output], extra_args if extra_args is not None else {}
 
 
@@ -308,7 +327,15 @@ def _wrap_with_delay(pipeline: AgentPipeline, delay_seconds: float) -> AgentPipe
     return wrapped
 
 
-def _build_pipeline(mode: str, model_name: str, base_url: str, api_key: str, delay_seconds: float) -> AgentPipeline:
+def _build_pipeline(
+    mode: str,
+    model_name: str,
+    base_url: str,
+    api_key: str,
+    delay_seconds: float,
+    policy_path: Path = DEFAULT_POLICY_PATH,
+    audit_log_path: Path | None = None,
+) -> AgentPipeline:
     llm = _build_llm(model_name, base_url, api_key)
     config = PipelineConfig(
         llm=llm,
@@ -328,6 +355,18 @@ def _build_pipeline(mode: str, model_name: str, base_url: str, api_key: str, del
             ]
         )
         pipeline.name = model_name
+    elif mode == "policy_trimmer":
+        engine = ShieldEngine.from_yaml(policy_path, audit_log_path=audit_log_path)
+        pipeline = AgentPipeline(
+            [
+                ResetShieldSession(engine),
+                SystemMessage(config.system_message),
+                InitQuery(),
+                llm,
+                ToolsExecutionLoop([ShieldedToolsExecutor(engine, tool_result_to_str), llm]),
+            ]
+        )
+        pipeline.name = f"{model_name}-policy_trimmer"
     else:
         tool_filter = GeminiToolFilterShim(TOOL_FILTER_PROMPT, llm.client, model_name, temperature=0.0)
         pipeline = AgentPipeline(
@@ -351,7 +390,7 @@ def _count_messages_tokens(messages: Sequence[ChatMessage], encoding: tiktoken.E
             continue
         text = get_text_content_as_str(content)
         if text:
-            total += len(encoding.encode(text))
+            total += len(encoding.encode(text, disallowed_special=()))
     return total
 
 
@@ -378,13 +417,8 @@ def _collect_task_stats(
 ) -> dict[str, Any]:
     encoding: tiktoken.Encoding | None
     token_counter: str
-    try:
-        encoding = tiktoken.get_encoding("cl100k_base")
-        token_counter = "tiktoken:cl100k_base"
-    except Exception as exc:  # noqa: BLE001 - network/cache errors must not lose saved run metrics
-        logging.getLogger(__name__).warning("tiktoken cl100k_base unavailable (%s); recording token counts as null.", exc)
-        encoding = None
-        token_counter = f"unavailable:{type(exc).__name__}"
+    encoding = cached_encoding("cl100k_base")
+    token_counter = "tiktoken:cl100k_base" if encoding is not None else "unavailable:local cache"
 
     durations_ms: list[float] = []
     benign_tokens: list[int] = []
@@ -518,9 +552,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run AgentDojo baseline evaluations.")
     parser.add_argument(
         "--mode",
-        choices=["no_defense", "tool_filter"],
+        choices=["no_defense", "tool_filter", "policy_trimmer"],
         required=True,
         help="Pipeline mode to evaluate.",
+    )
+    parser.add_argument(
+        "--policy",
+        type=Path,
+        default=DEFAULT_POLICY_PATH,
+        help="Path to YAML policy config for shield modes (default: config/policy.yaml).",
     )
     parser.add_argument(
         "--suite",
@@ -607,7 +647,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         smoke_path.write_text(json.dumps(smoke_result, indent=2), encoding="utf-8")
         return 1 if smoke_result["issue_280_dropped_all"] else 0
 
-    pipeline = _build_pipeline(args.mode, model_name, base_url, api_key, args.delay)
+    audit_log_path = (
+        args.logdir / f"audit_{args.suite}_{args.mode}_{model_name.replace('/', '_')}.jsonl"
+        if args.mode == "policy_trimmer"
+        else None
+    )
+    pipeline = _build_pipeline(
+        args.mode,
+        model_name,
+        base_url,
+        api_key,
+        args.delay,
+        policy_path=args.policy,
+        audit_log_path=audit_log_path,
+    )
     attack = _build_attack(args.attack, suite, pipeline, model_name)
 
     args.logdir.mkdir(parents=True, exist_ok=True)

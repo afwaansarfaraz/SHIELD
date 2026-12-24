@@ -60,3 +60,4 @@ Evaluated on **AgentDojo `v1.2.2`** (`agentdojo==0.1.35`), **Banking 4×4 dev sl
 - Only the Week 1 evaluation harness and `no_defense` dev-slice baseline are complete; `shield/` defenses and the FastAPI proxy are not yet implemented.
 - Dev-slice numbers are from 4 user tasks × 4 injection tasks and are not a substitute for the full held-out Banking + Slack evaluation planned in Week 4.
 - No defense guarantees complete immunity against all prompt-injection attacks.
+
