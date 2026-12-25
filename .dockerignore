@@ -1,0 +1,14 @@
+# Send only runtime inputs to the build context.
+**
+!requirements.txt
+!Dockerfile
+!config/
+!config/policy.yaml
+!shield/
+!shield/*.py
+!proxy/
+!proxy/*.py
+**/.env*
+**/*.pem
+**/*.key
+**/__pycache__/
