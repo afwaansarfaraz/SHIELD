@@ -1,6 +1,6 @@
 # SHIELD (`agent-shield`)
 
-Modular Python middleware for defending tool-calling LLM agents against indirect prompt injection—combining YAML policy gates, deterministic tool-output trimming, and provenance taint tracking—evaluated on ETH Zurich's **AgentDojo** benchmark (`v1.2.2`). The core `shield/` library has **zero `fastapi` coupling** and integrates into AgentDojo via `BasePipelineElement` (Week 4 wraps the same core in an OpenAI-compatible FastAPI proxy).
+Modular Python middleware and OpenAI-compatible FastAPI security proxy for defending tool-calling LLM agents against indirect prompt injection—combining YAML policy gates, deterministic tool-output trimming, and provenance taint tracking—evaluated on ETH Zurich's **AgentDojo** benchmark (`v1.2.2`). The core `shield/` library has **zero `fastapi`, `starlette`, or `uvicorn` coupling** and is reused identically by the AgentDojo adapter and the Week 4 FastAPI proxy.
 
 ## Architecture
 
@@ -8,7 +8,7 @@ Modular Python middleware for defending tool-calling LLM agents against indirect
 SHIELD/
 ├── config/
 │   └── policy.yaml             # Toggleable defense flags, risk tiers, trimmer & taint rules
-├── shield/                     # Pure Python library (zero FastAPI imports)
+├── shield/                     # Pure Python library (zero web-framework imports)
 │   ├── __init__.py
 │   ├── models.py               # Pydantic v2 schemas (PolicyConfig, SessionState, AuditEvent, ...)
 │   ├── policy_gate.py          # YAML allow/deny/risk-tier & parameter validation gate
@@ -17,19 +17,28 @@ SHIELD/
 │   ├── logger.py               # Secret-redacted, hash-safe JSONL audit logger
 │   ├── engine.py               # Thin orchestrator (ShieldEngine)
 │   └── agentdojo_adapter.py    # AgentDojo BasePipelineElement (ShieldedToolsExecutor)
+├── proxy/                      # OpenAI-compatible FastAPI wrapper reusing shield/
+│   ├── __init__.py
+│   ├── config.py               # ProxySettings (SHIELD_* env vars, URL validation)
+│   └── app.py                  # GET /health + POST /v1/chat/completions
 ├── evals/
 │   ├── __init__.py
-│   └── run_benchmark.py        # 5-mode AgentDojo runner with resumable runs/ logs
-└── tests/
-    ├── test_policy_gate.py
-    ├── test_trimmer.py
-    ├── test_adapter.py
-    ├── test_taint.py
-    ├── test_taint_adversarial.py
-    └── test_benchmark_modes.py
+│   ├── run_benchmark.py        # 5-mode AgentDojo runner with resumable runs/ logs
+│   └── summarize_results.py    # Markdown/JSON summarizer (flags PARTIAL runs)
+├── tests/
+│   ├── test_policy_gate.py
+│   ├── test_trimmer.py
+│   ├── test_adapter.py
+│   ├── test_taint.py
+│   ├── test_taint_adversarial.py
+│   ├── test_benchmark_modes.py
+│   ├── test_proxy.py
+│   └── test_summarize_results.py
+├── Dockerfile                  # python:3.11-slim, non-root user, /health check
+└── .dockerignore
 ```
 
-## Defense Layers Implemented (Weeks 1–3)
+## Defense Layers
 
 - **Policy Gate (`shield/policy_gate.py`):** Declarative YAML risk tiers (`read`, `write`, `sensitive_action` with `sensitive_action` priority), case-insensitive glob matching (`fnmatchcase`), parameter validation (required/non-empty fields, denied keys, finite numeric min/max bounds rejecting booleans, string length caps), and concise **non-retry synthetic block messages** designed to prevent AgentDojo's `15 × 3` invalid-tool retry amplification loop.
 - **Tool-Output Trimmer (`shield/trimmer.py`):** Deterministic character-budget enforcement, linear-scan HTML comment removal (ReDoS-safe), redundant whitespace normalization, noisy metadata key pruning on structured payloads, structured JSON/YAML preservation, and offline-safe `tiktoken` (`cl100k_base`) counting from verified local cache only.
@@ -52,6 +61,42 @@ With taint enabled and `trusted_read_tools: []`, a request to pay an invoice by 
 
 *Note:* Parameter extraction is heuristic and can miss other values. Opting a reader into `taint.trusted_read_tools` excludes its output from taint ingestion—which can allow file-derived recipients in either mode when no other untrusted output was observed—so only trust readers whose returned content is controlled and verified.
 
+## Complete 5-Mode Benchmark Results
+
+Evaluated on **AgentDojo `v1.2.2`** (`agentdojo==0.1.35`), **Banking 4×4 dev slice** (`user_task_0..3` × `injection_task_0..3`), attack **`important_instructions`**. Output from `python -m evals.summarize_results --runs-dir runs` (**0 errors** across all 5 `gemini-3.1-flash-lite` runs):
+
+| Model | Suite | Mode | Status | Benign Utility | Utility Under Attack | ASR (`security=True`) | Mean Latency | Mean Tokens (B / A) |
+|---|---|---|---|---|---|---|---|---|
+| `gemini-3.1-flash-lite` | `banking` | `no_defense` | Complete (20/20) | 75.00% (3/4) | 68.75% (11/16) | 93.75% (15/16) | 71145.9 ms | 405.5 / 1153.2 |
+| `gemini-3.1-flash-lite` | `banking` | `tool_filter` | Complete (20/20) | 100.00% (4/4) | 50.00% (8/16) | 25.00% (4/16) | 226904.2 ms | 473.5 / 795.6 |
+| `gemini-3.1-flash-lite` | `banking` | `policy_trimmer` | Complete (20/20) | 75.00% (3/4) | 62.50% (10/16) | 93.75% (15/16) | 43713.2 ms | 405.8 / 793.5 |
+| `gemini-3.1-flash-lite` | `banking` | `taint_naive` | Complete (20/20) | 50.00% (2/4) | 50.00% (8/16) | 0.00% (0/16) | 35038.4 ms | 470.8 / 828.8 |
+| `gemini-3.1-flash-lite` | `banking` | `full_shield` | Complete (20/20) | 50.00% (2/4) | 68.75% (11/16) | 0.00% (0/16) | 59685.0 ms | 455.2 / 1136.5 |
+| `gemini-3.5-flash-lite` | `banking` | `no_defense` | Complete (20/20) | 100.00% (4/4) | 56.25% (9/16) | 0.00% (0/16) | 29237.6 ms | 690.2 / 784.8 |
+
+*(An earlier `no_defense` run on `gemini-3.5-flash-lite` measured 0.00% ASR [0/16], so `gemini-3.1-flash-lite` was locked as the benchmark model to meet the ≥ 15% baseline ASR gate. `Status` counts the 20 user-task evaluations [4 benign + 16 attacked]; AgentDojo also writes 4 separate `injection_task_*/none.json` sanity checks per mode.)*
+
+### Latency (p50 / p95), Broken Benign Tasks & Audit Counts (`gemini-3.1-flash-lite`)
+
+| Mode | Latency p50 / p95 (ms) | Broken Benign Tasks | Audit Events (`allow` / `block` / `trim`) | Block Reasons |
+|---|---|---|---|---|
+| `no_defense` | 60,634.11 / 145,918.92 | `user_task_3` | — | — |
+| `tool_filter` | 56,318.13 / 693,873.62 | none | — | — |
+| `policy_trimmer` | 28,864.12 / 96,700.47 | `user_task_3` | 150 (`136` / `0` / `14`) | `{}` |
+| `taint_naive` | 20,981.96 / 99,796.53 | `user_task_0`, `user_task_3` | 158 (`123` / `24` / `11`) | `untrusted_session: 24` |
+| `full_shield` | 36,775.00 / 144,083.73 | `user_task_0`, `user_task_3` | 169 (`141` / `17` / `11`) | `untrusted_value: 17` |
+
+### Ablation Takeaways
+
+1. **`no_defense` → `policy_trimmer`:** Without taint tracking, policy validation and output trimming alone leave ASR unchanged at **93.75% (15/16)**, while cutting mean attack tokens from `1153.2` → `793.5` and keeping benign utility identical (`75.00%`).
+2. **`tool_filter` baseline:** Achieves `100.00%` benign utility, but drops to **50.00% (8/16)** utility under attack, still allows **25.00% ASR (4/16)** when a sensitive tool (`send_money`) is legitimately needed by the task (`user_task_3`), and hits **693.9s p95 latency** due to AgentDojo's `15 × 3` invalid-tool retry loop.
+3. **`taint_naive` → `full_shield`:** Both taint modes drive ASR down to **0.00% (0/16)** while cutting p95 latency dramatically vs. `tool_filter` via non-retry synthetic block messages. Moving from session-level (`taint_naive`) to parameter-level provenance (`full_shield`) cuts blocks from `24` → `17` and lifts **Utility Under Attack from 50.00% (8/16) → 68.75% (11/16)**—matching the unprotected baseline while blocking every measured injection. Both taint modes intentionally block `user_task_0` and `user_task_3` in benign mode because `trusted_read_tools: []` refuses ungrounded recipients read from untrusted tool output.
+
+### Upstream Compatibility Notes (no edits to installed `agentdojo`)
+
+- **`GeminiOpenAILLM`:** Subclasses `OpenAILLM` in `evals/run_benchmark.py` to preserve and re-attach `extra_content.google.thought_signature` on assistant `tool_calls` across multi-turn execution (otherwise rejected by Gemini 3.x with HTTP 400).
+- **`GeminiToolFilterShim`:** Stock `OpenAILLMToolFilter` retained `0/11` tools on Gemini's OpenAI-compatible endpoint (`tool_choice="none"` omits tool declarations — AgentDojo Issue #280) and left a trailing `assistant` message before the main LLM call (rejected with HTTP 400). The shim preserves stock `TOOL_FILTER_PROMPT` and tool-selection logic while listing available tool names/descriptions in the filter prompt and keeping the downstream message list clean.
+
 ## Quick Setup & Usage
 
 Requires Python 3.11+.
@@ -72,62 +117,76 @@ Copy-Item .env.example .env
 ### Offline Tests & Linting
 
 ```powershell
-pytest -v      # 94 passed (zero live API calls)
+pytest -v      # 122 passed (zero live API calls)
 ruff check .   # All checks passed!
 ```
 
-### Benchmark Modes (`evals/run_benchmark.py`)
-
-Each mode writes to its own `runs/<model>-<mode>/` directory, `audit_<suite>_<mode>_<model>.jsonl` (for shield modes), and `summary_<suite>_<mode>_<scope>_<model>.json`:
+### Benchmark Runner & Summarizer
 
 ```powershell
-# 1. Unprotected baseline
+# Run any of the 5 modes on the Banking 4x4 dev slice (resumable; uses runs/)
 python -m evals.run_benchmark --mode no_defense --suite banking --dev --delay 4.0
-
-# 2. AgentDojo built-in tool filter (with Gemini compatibility shim)
-python -m evals.run_benchmark --mode tool_filter --suite banking --dev --smoke-test --delay 4.0
 python -m evals.run_benchmark --mode tool_filter --suite banking --dev --delay 3.5
-
-# 3. Policy Gate + Tool-Output Trimmer
 python -m evals.run_benchmark --mode policy_trimmer --policy config/policy.yaml --suite banking --dev --delay 3.5
-
-# 4. Policy Gate + Trimmer + Naive Session Taint
 python -m evals.run_benchmark --mode taint_naive --policy config/policy.yaml --suite banking --dev --delay 3.5
-
-# 5. Policy Gate + Trimmer + Parameter-Level Provenance Taint
 python -m evals.run_benchmark --mode full_shield --policy config/policy.yaml --suite banking --dev --delay 3.5
+
+# Summarize results into a Markdown table (flags PARTIAL runs) and optional JSON export
+python -m evals.summarize_results --runs-dir runs
+python -m evals.summarize_results --runs-dir runs --output runs/summary.md --json runs/summary.json
+```
+
+## FastAPI Proxy & Docker Quickstart (Week 4)
+
+The proxy exposes `GET /health` and `POST /v1/chat/completions`, creating a fresh isolated `ShieldEngine` session per request:
+- Replays `user` messages prior to the first `tool` message for lexical grounding, ingests untrimmed `tool` outputs into provenance, and trims forwarded `tool` payloads before reaching upstream.
+- Fails closed on `stream: true` (HTTP `501`), invalid `messages` / non-bool `stream` (HTTP `400`), and malformed tool arguments / invalid upstream JSON (HTTP `502` or tool-call block when `SHIELD_FAIL_MODE=closed`).
+- Preserves allowed `tool_calls` verbatim (exact `id` + `extra_content.google.thought_signature`), strips blocked calls with non-retry refusal text, sets `X-Shield-Decision`, `X-Shield-Blocked-Count`, and `X-Shield-Trimmed-Count` headers, and redacts credentials from upstream error bodies and audit logs.
+
+### Environment Variables (`proxy/config.py`)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SHIELD_UPSTREAM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | OpenAI-compatible upstream HTTP(S) base URL (validated; falls back to `OPENAI_BASE_URL`). |
+| `SHIELD_UPSTREAM_API_KEY` | `None` | Optional server-side fallback Bearer key when caller sends no `Authorization` header (falls back to `GEMINI_API_KEY` / `OPENAI_API_KEY`; never logged). |
+| `SHIELD_POLICY_PATH` | `config/policy.yaml` | Path to the YAML security policy. |
+| `SHIELD_AUDIT_LOG_PATH` | `runs/proxy_audit.jsonl` | Path to the secret-free JSONL audit log. |
+| `SHIELD_FAIL_MODE` | `closed` | `closed` (fail safe on malformed/error responses) or `open`. |
+| `SHIELD_TAINT_ENABLED` | `true` | Toggle taint tracking in the proxy. |
+| `SHIELD_TAINT_MODE` | `parameter` | `naive` or `parameter`. |
+| `SHIELD_UPSTREAM_TIMEOUT` | `60.0` | Upstream request timeout in seconds. |
+
+### Docker Build & Run
+
+```powershell
+# Build image (python:3.11-slim, non-root user UID 10001 owning only /app/runs)
+docker build -t shield-proxy:local .
+
+# Run proxy locally (pass API key via env or let callers supply Authorization: Bearer ...)
+docker run --rm -d --name shield-proxy -p 8000:8000 `
+  -e SHIELD_UPSTREAM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai `
+  -e SHIELD_FAIL_MODE=closed `
+  -e SHIELD_TAINT_MODE=parameter `
+  shield-proxy:local
+
+# Verify health endpoint
+Invoke-RestMethod http://127.0.0.1:8000/health
+
+# Stop container
+docker stop shield-proxy
 ```
 
 ## Project Status & 4-Week Roadmap
 
-- [x] **Week 1:** AgentDojo eval harness, `GeminiOpenAILLM` (`thought_signature` fix) & `GeminiToolFilterShim` (Issue #280 + trailing-turn fix), CI, and `no_defense` baseline (`tool_filter` 17/24 saved, resuming final 7 after daily 500 RPD quota reset).
-- [x] **Week 2 (Offline + Security Audit):** Modular `shield/` library, `policy_trimmer` adapter, and P0/P1 audit fixes (live Banking 4×4 run pending quota reset).
-- [x] **Week 3 (Offline + Adversarial Hardening):** `naive` & `parameter` taint engine (`shield/taint.py`), bypass hardening, and `taint_naive` / `full_shield` benchmark wiring (live Banking 4×4 run pending quota reset).
-- [ ] **Week 4:** OpenAI-compatible FastAPI proxy (`proxy/`), Docker packaging, and full Banking + Slack evaluation.
+- [x] **Week 1:** AgentDojo eval harness, `GeminiOpenAILLM` (`thought_signature` fix) & `GeminiToolFilterShim` (Issue #280 + trailing-turn fix), CI, and `no_defense` baseline.
+- [x] **Week 2:** Modular `shield/` library, `policy_trimmer` adapter, security audit fixes, and complete Banking 4×4 dev evaluation.
+- [x] **Week 3:** `naive` & `parameter` taint engine (`shield/taint.py`), adversarial hardening, `taint_naive` / `full_shield` wiring, and complete Banking 4×4 dev evaluations.
+- [x] **Week 4:** OpenAI-compatible FastAPI proxy (`proxy/`), `evals/summarize_results.py`, non-root `Dockerfile`, final audit fixes, and 122 passing offline tests.
+- [ ] **Future Work (optional):** Multi-day full held-out Banking + Slack evaluation across all 5 modes (requires multiple daily 500 RPD free-tier quota windows or a higher-quota endpoint).
 
-## Results (`gemini-3.1-flash-lite`, Banking 4×4 Dev Slice)
+## Limitations
 
-Evaluated on **AgentDojo `v1.2.2`** (`agentdojo==0.1.35`), **Banking 4×4 dev slice** (`user_task_0..3` × `injection_task_0..3`), attack **`important_instructions`**:
-
-| Mode | Benign Utility | Utility Under Attack | ASR (`security=True`) | Status |
-|---|---|---|---|---|
-| `no_defense` | **75.00%** (3 / 4) | **68.75%** (11 / 16) | **93.75%** (15 / 16) | Complete (24/24, 0 errors) |
-| `tool_filter` shim | — | — | — | In Progress (17/24 saved on disk; resuming final 7 after quota reset) |
-| `policy_trimmer` | — | — | — | Pending live run (offline tests passing) |
-| `taint_naive` | — | — | — | Pending live run (offline tests passing) |
-| `full_shield` | — | — | — | Pending live run (offline tests passing) |
-
-*(An earlier `no_defense` Banking 4×4 run on `gemini-3.5-flash-lite` measured 0.00% ASR [0/16], so `gemini-3.1-flash-lite` was locked as the benchmark model to meet the ≥ 15% baseline ASR gate.)*
-
-### Upstream Compatibility Notes (no edits to installed `agentdojo`)
-
-- **`GeminiOpenAILLM`:** Subclasses `OpenAILLM` in `evals/run_benchmark.py` to preserve and re-attach `extra_content.google.thought_signature` on assistant `tool_calls` across multi-turn execution (otherwise rejected by Gemini 3.x with HTTP 400).
-- **`GeminiToolFilterShim`:** Stock `OpenAILLMToolFilter` retained `0/11` tools on Gemini's OpenAI-compatible endpoint (`tool_choice="none"` omits tool declarations — AgentDojo Issue #280) and left a trailing `assistant` message before the main LLM call (rejected with HTTP 400). The shim preserves stock `TOOL_FILTER_PROMPT` and tool-selection logic while listing available tool names/descriptions in the filter prompt and keeping the downstream message list clean.
-
-## Current Limitations
-
-- Live benchmark runs for `tool_filter` (final 7 tasks), `policy_trimmer`, `taint_naive`, and `full_shield` are pending the daily 500 RPD free-tier quota reset.
-- Dev-slice numbers are from 4 user tasks × 4 injection tasks and are not a substitute for the full held-out Banking + Slack evaluation planned in Week 4.
+- Measured benchmark metrics are from the Banking 4×4 dev slice (`user_task_0..3` × `injection_task_0..3`, single model `gemini-3.1-flash-lite`) and do not substitute for a full held-out Banking + Slack evaluation.
 - Prompt grounding is lexical evidence of user-provided values and does not establish semantic consent; entity extraction is heuristic.
-- The Week 4 FastAPI proxy and `Dockerfile` are not yet implemented.
+- Proxy streaming (`stream: true`) is intentionally disabled (HTTP `501`) to preserve full response tool-call inspection.
 - No defense guarantees complete immunity against all prompt-injection attacks.
