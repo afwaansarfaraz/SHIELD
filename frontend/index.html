@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#06080D" />
+    <link rel="icon" type="image/png" href="/shield-emblem.png" />
+    <link rel="preload" as="image" type="image/png" href="/shield-emblem.png" fetchpriority="high" />
+    <title>SHIELD // Agent Proxy Defense Console</title>
+    <meta
+      name="description"
+      content="SHIELD Web Console — modular Python middleware and FastAPI proxy defending tool-calling LLM agents against indirect prompt injection."
+    />
+
+    <!-- Preconnect font CDNs -->
+    <link rel="preconnect" href="https://api.fontshare.com" crossorigin />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+
+    <!-- Locked Design System Fonts with display=swap -->
+    <link
+      href="https://api.fontshare.com/v2/css?f[]=clash-display@600,700&f[]=satoshi@400,500,700&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Michroma&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-canvas text-primary antialiased selection:bg-crimson/30 selection:text-white">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

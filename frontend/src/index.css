@@ -1,0 +1,122 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-canvas: #06080D;
+  --bg-canvas-rgb: 6 8 13;
+  --bg-surface: #10141F;
+  --bg-surface-rgb: 16 20 31;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --accent-crimson: #EF4444;
+  --accent-crimson-rgb: 239 68 68;
+  --mesh-threads-start: #26101E;
+  --mesh-threads-end: #4C1225;
+  --status-allow: #10B981;
+  --status-allow-rgb: 16 185 129;
+  --status-trim: #F59E0B;
+  --status-trim-rgb: 245 158 11;
+  --text-primary: #FFFFFF;
+  --text-primary-rgb: 255 255 255;
+  --text-muted: #94A3B8;
+  --text-muted-rgb: 148 163 184;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: "Satoshi", system-ui, -apple-system, sans-serif;
+    overflow-x: clip;
+  }
+
+  /* Prevent browser UA neon-yellow background on <mark> elements. */
+  mark {
+    background-color: rgba(239, 68, 68, 0.22);
+    color: #FECACA;
+  }
+
+  #root {
+    min-height: 100vh;
+    overflow-x: clip;
+    background:
+      radial-gradient(60% 42% at 50% 0%, rgba(239, 68, 68, 0.14) 0%, rgba(76, 18, 37, 0.10) 40%, rgba(6, 8, 13, 0) 78%),
+      radial-gradient(38% 36% at 88% 82%, rgba(38, 16, 30, 0.32) 0%, rgba(6, 8, 13, 0) 72%),
+      radial-gradient(32% 30% at 12% 76%, rgba(76, 18, 37, 0.18) 0%, rgba(6, 8, 13, 0) 72%),
+      var(--bg-canvas);
+  }
+
+  /* Dark Obsidian & Crimson custom scrollbars (no bright default light-gray tracks). */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.28) rgba(6, 8, 13, 0.65);
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: rgba(6, 8, 13, 0.72);
+    border-radius: 9999px;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.28);
+    border: 2px solid rgba(6, 8, 13, 0.72);
+    border-radius: 9999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: rgba(239, 68, 68, 0.52);
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: rgba(6, 8, 13, 0.72);
+  }
+}
+
+.shield-card {
+  background-color: rgba(16, 20, 31, 0.86);
+  border: 1px solid var(--border-hairline);
+  backdrop-filter: blur(12px);
+}
+
+.shield-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+.crimson-glow-text {
+  color: #FFF1F2;
+  text-shadow:
+    0 0 20px rgba(239, 68, 68, 0.78),
+    0 0 46px rgba(220, 38, 38, 0.42);
+}
+
+/* Hide native cursor only when custom fine-pointer cursor is actively mounted. */
+@media (hover: hover) and (pointer: fine) {
+  html[data-custom-cursor="active"],
+  html[data-custom-cursor="active"] a,
+  html[data-custom-cursor="active"] button,
+  html[data-custom-cursor="active"] [data-magnetic] {
+    cursor: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  html[data-custom-cursor="active"],
+  html[data-custom-cursor="active"] * {
+    cursor: auto !important;
+  }
+}
