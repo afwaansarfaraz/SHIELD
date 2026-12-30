@@ -68,55 +68,64 @@ Also surfaces all 25 tracked sink parameters, non-negative amount rules, secret-
 
 ## Quickstart
 
-### Proxy (Local or Docker)
+### Step 1 — Start SHIELD on Your Machine
+
+Pick one option below to start the proxy on `http://127.0.0.1:8000`.
+
+**Option A: With Docker (Fastest)**
 
 ```bash
-# 1. Install dependencies & configure local .env (never commit .env)
-python -m venv .venv
-source .venv/bin/activate        # Windows: .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-cp .env.example .env             # Windows: Copy-Item .env.example .env
-
-# 2a. Run FastAPI proxy locally (reuses shield/ directly)
-uvicorn proxy.app:app --host 0.0.0.0 --port 8000
-
-# 2b. Or build & run with Docker (python:3.11-slim, non-root user)
+git clone https://github.com/afwaansarfaraz/SHIELD.git
+cd SHIELD
 docker build -t shield-proxy:local .
-docker run --rm -d --name shield-proxy -p 8000:8000 \
-  -e SHIELD_UPSTREAM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai \
+docker run --rm -p 8000:8000 \
   -e SHIELD_FAIL_MODE=closed \
+  -e SHIELD_TAINT_ENABLED=true \
   -e SHIELD_TAINT_MODE=parameter \
+  -e SHIELD_UPSTREAM_BASE_URL=https://api.openai.com/v1 \
   shield-proxy:local
-
-# 3. Verify health endpoint
-curl http://127.0.0.1:8000/health
 ```
 
-*Key env vars (`proxy/config.py`):* `SHIELD_UPSTREAM_BASE_URL`, `SHIELD_UPSTREAM_API_KEY` (optional fallback if caller sends no `Authorization` header), `SHIELD_FAIL_MODE` (`closed` default / `open`), `SHIELD_TAINT_ENABLED` (`true`), `SHIELD_TAINT_MODE` (`parameter` / `naive`), `SHIELD_POLICY_PATH`, `SHIELD_AUDIT_LOG_PATH`.
+*Using Gemini instead of OpenAI? Just swap `SHIELD_UPSTREAM_BASE_URL` to `https://generativelanguage.googleapis.com/v1beta/openai`.*
 
-### Frontend Console
+**Option B: Without Docker (Using Python)**
 
 ```bash
-cd frontend
-npm install
-npm run dev
+git clone https://github.com/afwaansarfaraz/SHIELD.git
+cd SHIELD
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+export SHIELD_FAIL_MODE=closed SHIELD_TAINT_ENABLED=true SHIELD_TAINT_MODE=parameter
+export SHIELD_UPSTREAM_BASE_URL=https://api.openai.com/v1
+uvicorn proxy.app:app --port 8000
 ```
 
-Runs in zero-error **Demo Replay** mode by default (including Vercel static builds). Locally, Vite proxies `/proxy-api` to `http://127.0.0.1:8000`, or set `VITE_SHIELD_PROXY_URL` to point at a deployed proxy.
+*On Windows PowerShell? Activate with `.\.venv\Scripts\Activate.ps1` and set each variable with `$env:NAME="value"`.*
 
-### Run Tests, Lint & Benchmarks
+Check that SHIELD is running (in a new terminal): `curl http://127.0.0.1:8000/health`
+
+### Step 2 — Point Your AI Agent to SHIELD (1-Line Change)
+
+No need to rewrite your agent—just change `base_url` to point to SHIELD and pass your normal API key:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://127.0.0.1:8000/v1",
+    api_key="YOUR_API_KEY",
+)
+```
+
+- **Turn off streaming (`stream=False`):** SHIELD checks every tool call before it runs, so streaming requests are blocked by default (`HTTP 501`).
+- **Custom rules (optional):** Edit `config/policy.yaml` anytime to add your own tool names or protected fields.
+
+### Run the Frontend Console & Tests
 
 ```bash
-# Offline test suite & linter (zero live API calls)
-pytest -v      # 122 tests passing
-ruff check .
-
-# Reproduce AgentDojo Banking 4x4 evaluation (resumable; writes runs/)
-python -m evals.run_benchmark --mode full_shield --policy config/policy.yaml --suite banking --dev --delay 3.5
-python -m evals.summarize_results --runs-dir runs
+cd frontend && npm install && npm run dev   # Opens in offline Demo mode out of the box
+pytest -v                                   # Runs all 122 offline tests (no API key needed)
 ```
-
-*(Other supported modes: `no_defense`, `tool_filter`, `policy_trimmer`, `taint_naive`. Note: `evals/run_benchmark.py` includes `GeminiOpenAILLM` for `thought_signature` preservation and `GeminiToolFilterShim` for AgentDojo Issue #280 without modifying installed `agentdojo`.)*
 
 ## Project Structure
 
